@@ -74,31 +74,33 @@ function workerMain(){
  function build(p){
   P=p;t=0;peak=1e-4;peakI=1e-6;peakH=1e-12;showHeat=p.heat!==false;tintOn=p.tintOn!==false;
   const ga=0.35*p.absorb;
-  const nch=p.scene==='prism'?3:1,lam=nch===3?[16.8,14,12.5]:[14];
+  const nch=p.scene==='prism'?3:1,lam=nch===3?[13.2,11,9.8]:[p.source==='laser'?10:14];
   const n=[];for(let c=0;c<nch;c++)n.push(new Float32Array(N).fill(1));
   const gam=new Float32Array(N),absG=new Float32Array(N),R=rng(7);
   const m=18;
   for(let y=0;y<H;y++)for(let x=0;x<W;x++){const d=Math.min(x,y,W-1-x,H-1-y);if(d<m){const q=(m-d)/m;gam[y*W+x]=0.25*q*q;}}
-  const srcMap=new Map();
-  function beam(sx,sy,hx,hy,hw){
-   const px=-hy,py=hx;
+  let spec=null;
+  function makeSrc(lamC){
+   const map=new Map(),kk=2*Math.PI/lamC,hx=spec.hx,hy=spec.hy,px=-hy,py=hx;
+   function put(x,y,w,ph){
+    x=Math.round(x);y=Math.round(y);
+    if(x<3||y<3||x>W-4||y>H-4)return;
+    const key=y*W+x,o=map.get(key);
+    if(!o||o.w<w)map.set(key,{w:w,ph:ph});
+   }
+   let hw=spec.hwP,focus=0;
+   if(p.source==='laser'){hw=spec.hwL;focus=spec.D;}
+   else if(p.source==='spot'){hw=spec.hwS;}
    for(let s=-2.4*hw;s<=2.4*hw;s+=0.5){
     const w=Math.exp(-(s/hw)*(s/hw));if(w<0.03)continue;
-    const x=Math.round(sx+px*s),y=Math.round(sy+py*s);
-    if(x<3||y<3||x>W-4||y>H-4)continue;
-    const k=y*W+x;if(!srcMap.has(k)||srcMap.get(k)<w)srcMap.set(k,w);
+    const ph=focus?kk*(Math.sqrt(focus*focus+s*s)-focus):0;
+    const bx=spec.sx+px*s,by=spec.sy+py*s;
+    put(bx,by,w,ph);
+    put(bx+hx*lamC/4,by+hy*lamC/4,w,ph-Math.PI/2);
    }
-  }
-  function emit(sx,sy,hx,hy,hwP,hwL){
-   if(p.source==='spot'){
-    const R0=7,ha=Math.atan2(hy,hx);
-    for(let a=ha-1.05;a<=ha+1.05;a+=0.5/R0){
-     const w=Math.exp(-Math.pow((a-ha)/0.45,2));if(w<0.03)continue;
-     const x=Math.round(sx+R0*Math.cos(a)),y=Math.round(sy+R0*Math.sin(a));
-     if(x<3||y<3||x>W-4||y>H-4)continue;
-     const k=y*W+x;if(!srcMap.has(k)||srcMap.get(k)<w)srcMap.set(k,w);
-    }
-   }else beam(sx,sy,hx,hy,p.source==='laser'?hwL:hwP);
+   const si=new Int32Array(map.size),sw=new Float32Array(map.size),sp=new Float32Array(map.size);let k=0;
+   map.forEach((o,key)=>{si[k]=key;sw[k]=o.w;sp[k]=o.ph;k++;});
+   return {si:si,sw:sw,sp:sp};
   }
   function disc(ax,ay,r,nv,g){
    for(let y=Math.floor(ay-r-1);y<=Math.ceil(ay+r+1);y++)for(let x=Math.floor(ax-r-1);x<=Math.ceil(ax+r+1);x++){
@@ -133,7 +135,7 @@ function workerMain(){
      }
     }
    }
-   const D=100;emit(cx-D*Math.sin(th),ys-D*Math.cos(th),Math.sin(th),Math.cos(th),26,12);
+   const D=100;spec={sx:cx-D*Math.sin(th),sy:ys-D*Math.cos(th),hx:Math.sin(th),hy:Math.cos(th),D:D,hwP:26,hwL:25,hwS:9};
    arcIdx=new Int32Array(171);
    for(let k=0;k<171;k++){const f=(-85+k)*Math.PI/180;arcIdx[k]=Math.round(ys-80*Math.cos(f))*W+Math.round(cx+80*Math.sin(f));}
    arcAcc=new Float32Array(171);arcShow=new Float32Array(171);
@@ -141,7 +143,7 @@ function workerMain(){
    const th=p.theta*Math.PI/180,ys=120,cx=W/2,nm=NMAT[p.mat];
    const n1=p.reverse?nm:1,n2=p.reverse?1:nm;
    for(let y=0;y<H;y++)for(let x=0;x<W;x++)n[0][y*W+x]=y<ys?n1:n2;
-   const D=90;emit(cx-D*Math.sin(th),ys-D*Math.cos(th),Math.sin(th),Math.cos(th),26,12);
+   const D=90;spec={sx:cx-D*Math.sin(th),sy:ys-D*Math.cos(th),hx:Math.sin(th),hy:Math.cos(th),D:D,hwP:26,hwL:24,hwS:9};
   }else{
    const g=prismGeom(p),nc=chanN(p.pmat,p.exag);
    const sg=(q,a,b)=>(q.x-b.x)*(a.y-b.y)-(a.x-b.x)*(q.y-b.y);
@@ -150,14 +152,13 @@ function workerMain(){
     const inside=!((d1<0||d2<0||d3<0)&&(d1>0||d2>0||d3>0));
     if(inside)for(let c=0;c<3;c++)n[c][y*W+x]=nc[c];
    }
-   emit(g.src.x,g.src.y,g.h.x,g.h.y,14,8);
+   spec={sx:g.src.x,sy:g.src.y,hx:g.h.x,hy:g.h.y,D:110,hwP:22,hwL:24,hwS:9};
   }
   const tint=new Float32Array(N);
   for(let i=0;i<N;i++){let s=0;for(let c=0;c<nch;c++)s+=n[c][i];s/=nch;tint[i]=Math.min(45,45*(1-1/s));}
-  const c2=n.map(a=>{const o=new Float32Array(N);for(let i=0;i<N;i++){const v=C0/a[i];o[i]=v*v;}return o;});
-  const si=new Int32Array(srcMap.size),sw=new Float32Array(srcMap.size);let k=0;
-  srcMap.forEach((w,key)=>{si[k]=key;sw[k]=w;k++;});
-  S={nch:nch,om:lam.map(l=>2*Math.PI*C0/l),u:[],up:[],un:[],avg:[],c2:c2,gam:gam,absG:absG,hasAbs:ga>0&&p.scene==='reflect',heat:new Float32Array(N),tint:tint,si:si,sw:sw};
+  const c2=n.map((a,ci)=>{const om0=2*Math.PI*C0/lam[ci],o=new Float32Array(N);for(let i=0;i<N;i++){const nv=a[i];const v=nv>3.2?C0/nv:Math.sin(om0/2)/Math.sin(om0*nv/(2*C0));o[i]=v*v;}return o;});
+  const sets=lam.map(l=>makeSrc(l));
+  S={nch:nch,om:lam.map(l=>2*Math.PI*C0/l),u:[],up:[],un:[],avg:[],c2:c2,gam:gam,absG:absG,hasAbs:ga>0&&p.scene==='reflect',heat:new Float32Array(N),amp:lam.map(l=>nch===3?11/l:1),tint:tint,si:sets.map(a=>a.si),sw:sets.map(a=>a.sw),sp:sets.map(a=>a.sp)};
   for(let c=0;c<nch;c++){S.u.push(new Float32Array(N));S.up.push(new Float32Array(N));S.un.push(new Float32Array(N));S.avg.push(new Float32Array(N));}
  }
  function stepOnce(){
@@ -169,8 +170,8 @@ function workerMain(){
     un[i]=(2*u[i]-(1-g)*up[i]+c2[i]*(u[i-1]+u[i+1]+u[i-W]+u[i+W]-4*u[i]))/(1+g);
    }}
    const env=P.pulse?Math.exp(-Math.pow((t-130)/40,2)):Math.min(1,t/100);
-   const a=0.15*Math.sin(S.om[c]*t)*env;
-   for(let k=0;k<S.si.length;k++)un[S.si[k]]+=a*S.sw[k];
+   const SI=S.si[c],SW=S.sw[c],SP=S.sp[c],om=S.om[c];
+   for(let k=0;k<SI.length;k++)un[SI[k]]+=0.15*S.amp[c]*env*SW[k]*Math.sin(om*t+SP[k]);
    const aa=P.pulse?0.12:0.006;
    for(let i=0;i<N;i++)av[i]+=aa*(un[i]*un[i]-av[i]);
    if(c===0&&S.hasAbs){const ag=S.absG,hh=S.heat;for(let i=0;i<N;i++){const dv=un[i]-up[i];hh[i]+=0.01*(ag[i]*dv*dv-hh[i]);}}
@@ -235,8 +236,9 @@ const worker=new Worker(URL.createObjectURL(new Blob([PRE+'('+workerMain.toStrin
 
 /* ===================== INTERFEJS (tylko wizualizacja) ===================== */
 const st={scene:'reflect',struct:'atoms',theta:30,natoms:60,spacing:6,rows:3,refl:0.8,por:0,rough:0,absorb:0,
- mat:'diamond',reverse:false,pmat:'glass',apex:60,psi:0,exag:10,pulse:false,view:'int',speed:3,hint:true,source:'plane',atomR:2.4,heat:true,tintOn:true};
+ mat:'diamond',reverse:false,pmat:'glass',apex:40,psi:0,exag:20,pulse:false,view:'int',speed:3,hint:true,source:'plane',atomR:2.4,heat:true,tintOn:true};
 const LAM=14;
+function lamNow(){return st.source==='laser'&&st.scene!=='prism'?10:LAM;}
 const CTRL=[
  {k:'theta',l:'Kąt padania θ [°]',min:0,max:80,step:1,sc:['reflect','refract']},
  {k:'natoms',l:'Liczba atomów w rzędzie',min:1,max:80,step:1,sc:['reflect'],atoms:1},
@@ -256,7 +258,7 @@ const ctrls=document.getElementById('ctrls');
 function selHTML(id,label,opts,scs){return '<div class="row" data-sc="'+scs+'"><label>'+label+'</label><select id="'+id+'">'+opts.map(o=>'<option value="'+o[0]+'">'+o[1]+'</option>').join('')+'</select></div>';}
 function chkHTML(id,label,scs){return '<div class="row chk" data-sc="'+scs+'"><input type="checkbox" id="'+id+'"><label style="display:inline">'+label+'</label></div>';}
 let h='';
-h+=selHTML('source','Źródło światła',[['plane','Wiązka szeroka (fala płaska)'],['laser','Laser (wąska, równoległa wiązka)'],['spot','Reflektor (rozbieżny stożek)']],'reflect refract prism');
+h+=selHTML('source','Źródło światła',[['plane','Wiązka szeroka (fala płaska)'],['laser','Laser (wiązka skupiona, krótsza fala)'],['spot','Reflektor (rozbieżny stożek ±16°)']],'reflect refract prism');
 h+=selHTML('struct','Podłoże',[['atoms','Atomy (siatka rozpraszaczy)'],['solid','Ośrodek ciągły']],'reflect');
 h+=selHTML('mat','Ośrodek',[['water','Woda n=1,333'],['glass','Szkło n=1,52'],['diamond','Diament n=2,42']],'refract');
 h+=chkHTML('reverse','Światło biegnie z ośrodka do powietrza (całkowite odbicie)','refract');
@@ -288,7 +290,7 @@ CTRL.forEach(c=>$('r_'+c.k).addEventListener('input',e=>{
 }));
 ['struct','mat','pmat','source'].forEach(k=>$(k).addEventListener('change',e=>{
  st[k]=e.target.value;
- if(k==='pmat'){const d={water:[60,15],glass:[60,10],diamond:[40,3]}[st.pmat];st.apex=d[0];st.exag=d[1];}
+ if(k==='pmat'){const d={water:[40,5,40],glass:[40,0,20],diamond:[30,-20,8]}[st.pmat];st.apex=d[0];st.psi=d[1];st.exag=d[2];}
  syncUI();rebuild();
 }));
 $('reverse').addEventListener('change',e=>{st.reverse=e.target.checked;rebuild();});
@@ -297,7 +299,11 @@ $('heat').addEventListener('change',e=>{st.heat=e.target.checked;worker.postMess
 $('tintOn').addEventListener('change',e=>{st.tintOn=e.target.checked;worker.postMessage({type:'cfg',tintOn:st.tintOn});});
 $('hint').addEventListener('change',e=>{st.hint=e.target.checked;refreshAll();});
 $('view').addEventListener('change',e=>{st.view=e.target.value;worker.postMessage({type:'cfg',view:st.view});});
-document.querySelectorAll('#tabs button').forEach(b=>b.addEventListener('click',()=>{st.scene=b.dataset.s;syncUI();rebuild();}));
+document.querySelectorAll('#tabs button').forEach(b=>b.addEventListener('click',()=>{st.scene=b.dataset.s;
+ if(st.scene==='refract'){st.view='wave';st.pulse=false;st.source='laser';}
+ else if(st.scene==='prism'){st.view='int';st.pulse=false;st.source='plane';}
+ else{st.view='int';st.pulse=false;st.source='plane';}
+ worker.postMessage({type:'cfg',view:st.view});syncUI();rebuild();}));
 let paused=false;
 $('bPause').onclick=()=>{paused=!paused;$('bPause').textContent=paused?'Wznów':'Pauza';worker.postMessage({type:'cfg',paused:paused});};
 $('bRestart').onclick=()=>rebuild();
@@ -313,7 +319,7 @@ worker.onmessage=e=>{
 function ord(){
  const s0=Math.sin(st.theta*Math.PI/180),res=[];
  const lim=st.struct==='atoms'?8:0;
- for(let m=-lim;m<=lim;m++){const s=s0+m*LAM/st.spacing;if(Math.abs(s)<=1)res.push({m:m,phi:Math.asin(s)*180/Math.PI});if(st.struct!=='atoms')break;}
+ for(let m=-lim;m<=lim;m++){const s=s0+m*lamNow()/st.spacing;if(Math.abs(s)<=1)res.push({m:m,phi:Math.asin(s)*180/Math.PI});if(st.struct!=='atoms')break;}
  return res;
 }
 function drawPlot(){
@@ -348,6 +354,7 @@ function drawOverlay(){
   L(cx,ys,cx+Lg*Math.sin(th),ys-Lg*Math.cos(th),'#5be37d');
   T('θi='+st.theta+'°',cx-Lg*Math.sin(th)-30,ys-Lg*Math.cos(th)-3,'#6aa8ff');
   T('θr=θi',cx+Lg*Math.sin(th)+3,ys-Lg*Math.cos(th)-3,'#5be37d');
+  if(st.source==='spot'){[-0.28,0.28].forEach(da=>{L(cx-100*Math.sin(th),ys-100*Math.cos(th),cx-100*Math.sin(th)+110*Math.sin(th+da),ys-100*Math.cos(th)+110*Math.cos(th+da),'rgba(255,255,255,.5)',[4,6]);});}
  }else if(st.scene==='refract'){
   const cx=180,ys=120,th=st.theta*rad,nm=NMAT[st.mat],n1=st.reverse?nm:1,n2=st.reverse?1:nm,Lg=85;
   L(cx,ys-95,cx,ys+95,'rgba(255,255,255,.6)',[8,6]);L(40,ys,320,ys,'rgba(255,255,255,.25)');
@@ -357,6 +364,8 @@ function drawOverlay(){
   if(s<=1){const t2=Math.asin(s);L(cx,ys,cx+Lg*Math.sin(t2),ys+Lg*Math.cos(t2),'#ffb347');T('θ2='+(t2/rad).toFixed(1)+'°',cx+Lg*Math.sin(t2)*0.6+4,ys+Lg*Math.cos(t2)*0.6+10,'#ffb347');}
   else T('całkowite wewnętrzne odbicie',cx+8,ys+20,'#ffb347');
   T('θ1='+st.theta+'°',cx-Lg*Math.sin(th)-30,ys-Lg*Math.cos(th)-3,'#6aa8ff');
+  T(st.reverse?NAMES[st.mat]+' n='+f2(nm,2):'powietrze n=1,00',12,ys-6,'rgba(255,255,255,.8)');
+  T(st.reverse?'powietrze n=1,00':NAMES[st.mat]+' n='+f2(nm,2),12,ys+16,'rgba(255,255,255,.8)');
  }else{
   const g=prismGeom(st),nc=chanN(st.pmat,st.exag),cols=['#ff5a5a','#5aff7a','#6a8cff'];
   c.beginPath();c.strokeStyle='rgba(255,255,255,.45)';c.moveTo(g.A.x*3,g.A.y*3);c.lineTo(g.B.x*3,g.B.y*3);c.lineTo(g.C.x*3,g.C.y*3);c.closePath();c.stroke();
@@ -391,16 +400,16 @@ function updateInfo(){
  let s='';
  if(st.scene==='reflect'){
   const o=ord();
-  s='<b>Długość fali:</b> λ=14 komórek. ';
+  s='<b>Długość fali:</b> λ='+lamNow()+' komórek. ';
   if(st.struct==='atoms'){
-   s+='Odstęp atomów d='+st.spacing+' ('+f2(st.spacing/LAM,2)+'·λ). ';
+   s+='Odstęp atomów d='+st.spacing+' ('+f2(st.spacing/lamNow(),2)+'·λ). ';
    s+=o.length===1?'Zgodne fazy tylko w jednym kierunku: odbicie lustrzane θr='+f2(o[0].phi,1)+'°. ':'Rzędy ugięcia sinθm=sinθi+m·λ/d: '+o.map(x=>'m='+x.m+': '+f2(x.phi,1)+'°').join('; ')+'. ';
   }
-  if(st.theta<89)s+='<br>Prążki równoległe do podłoża (fala stojąca z fali padającej i odbitej): odstęp λ/(2cosθ)='+f2(LAM/(2*Math.cos(st.theta*Math.PI/180)),1)+' komórki.';
-  s+='<br>Porowatość '+Math.round(st.por*100)+'%, refleksyjność '+Math.round(st.refl*100)+'%, chropowatość '+st.rough+' komórki, pochłanianie '+Math.round(st.absorb*100)+'%'+(st.rough>=LAM/4?' (≥ λ/4: odbicie rozproszone)':'')+'.';
+  if(st.theta<89)s+='<br>Prążki równoległe do podłoża (fala stojąca z fali padającej i odbitej): odstęp λ/(2cosθ)='+f2(lamNow()/(2*Math.cos(st.theta*Math.PI/180)),1)+' komórki.';
+  s+='<br>Porowatość '+Math.round(st.por*100)+'%, refleksyjność '+Math.round(st.refl*100)+'%, chropowatość '+st.rough+' komórki, pochłanianie '+Math.round(st.absorb*100)+'%'+(st.rough>=lamNow()/4?' (≥ λ/4: odbicie rozproszone)':'')+'.';
  }else if(st.scene==='refract'){
   const nm=NMAT[st.mat],n1=st.reverse?nm:1,n2=st.reverse?1:nm,th=st.theta*Math.PI/180,sv=n1*Math.sin(th)/n2;
-  s='<b>'+NAMES[st.mat]+' n='+f2(nm,3)+'</b>: prędkość światła v=c/n='+f2(299792/nm,0)+' km/s, długość fali w ośrodku λ=λ0/n='+f2(LAM/nm,1)+' komórki. ';
+  s='<b>'+NAMES[st.mat]+' n='+f2(nm,3)+'</b>: prędkość światła v=c/n='+f2(299792/nm,0)+' km/s, długość fali w ośrodku λ=λ0/n='+f2(lamNow()/nm,1)+' komórki. ';
   s+=sv<=1?'Prawo Snella: n1·sinθ1=n2·sinθ2 → θ2='+f2(Math.asin(sv)*180/Math.PI,1)+'°.':'sinθ2 byłby większy od 1: całkowite wewnętrzne odbicie (kąt graniczny '+f2(Math.asin(n2/n1)*180/Math.PI,1)+'°).';
   if(st.reverse||true)s+=' Kąt graniczny z '+NAMES[st.mat]+' do powietrza: '+f2(Math.asin(1/nm)*180/Math.PI,1)+'°.';
  }else{
@@ -419,13 +428,13 @@ reflect:'<details open><summary>Co widać</summary><p>Fala pada na podłoże. Ka
 '<details><summary>Porowatość, refleksyjność, chropowatość</summary><ul><li><b>Refleksyjność</b>: siła rozpraszania atomu (kontrast współczynnika załamania). Mała, to większość fali przechodzi dalej.</li><li><b>Porowatość</b>: brakujące atomy. Maleje liczba źródeł fal wtórnych, więc słabnie odbicie lustrzane, a przypadkowe luki dają rozproszone tło.</li><li><b>Chropowatość</b>: przesunięcia atomów o ułamek λ psują zgodność faz. Od ok. λ/4 odbicie zmienia się z lustrzanego na rozproszone.</li><li><b>Pochłanianie</b>: energia fali zamienia się w ciepło ośrodka.</li></ul></details>'+
 '<details><summary>Skąd poziome pasy i kółka na obrazie</summary><p>Pasy to fala stojąca: fala padająca i odbita nakładają się i tworzą prążki równoległe do podłoża, co odpowiada doświadczeniu Wienera z 1890 r. Odstęp prążków to λ/(2cosθ), więc dla θ=30° i λ=14 komórek wynosi 8,1 komórki. Kółka to atomy w skali symulacji: mają rozmiar ok. 0,3·λ, a w rzeczywistości atom jest tysiące razy mniejszy od długości fali światła widzialnego (ok. 0,3 nm wobec ok. 500 nm). Suwak Rozmiar atomu zmniejsza kółka, a wyłączenie podświetlania ośrodka ukrywa je w tle.</p></details>'+
 '<details><summary>Pochłanianie i ciepło</summary><p>Pochłanianie 0 oznacza brak strat: energia wraca do pola, atomy tylko rezonują i się nie nagrzewają. Wraz ze wzrostem pochłaniania część energii zamienia się w ciepło (czerwona poświata) i słabnie odbicie. Moc ciepła w komórce jest proporcjonalna do γ·(∂u/∂t)².</p></details>'+
-'<details><summary>Źródła światła</summary><p>Wiązka szeroka jest zbliżona do fali płaskiej. Laser to wąska wiązka, ale przy długości fali 14 komórek dyfrakcja ją rozszerza, bo prawdziwy laser ma szerokość miliony razy większą od λ. Reflektor to punktowe źródło z rozbieżnym stożkiem: każdy fragment podłoża dostaje światło pod innym kątem, więc widać, że każdy kąt odbija się osobno.</p></details>'+
+'<details><summary>Źródła światła</summary><p>Wiązka szeroka jest zbliżona do fali płaskiej: wszystkie promienie są równoległe. Laser to wiązka skupiona na podłożu, z krótszą falą (10 komórek zamiast 14), więc dyfrakcja rozszerza ją najmniej. Prawdziwy laser ma szerokość miliony razy większą od λ, więc jest praktycznie równoległy. Reflektor to wąski otwór (ok. 0,6·λ), z którego światło rozchodzi się stożkiem o rozwarciu ok. ±16° (przerywane linie). Każdy fragment podłoża dostaje światło pod innym kątem i odbija je według prawa θr=θi.</p></details>'+
 '<details><summary>Ograniczenia modelu</summary><p>To skalarna symulacja falowa 2D metodą różnic skończonych (FDTD). Pokazuje zjawiska falowe: interferencję i dyfrakcję. Nie modeluje polaryzacji ani struktury kwantowej. Pojedynczy foton ma rozkład prawdopodobieństwa zgodny z natężeniem tej fali.</p></details>',
 refract:'<details open><summary>Dlaczego fala się załamuje</summary><p>Fala wchodzi w ośrodek, w którym elektrony opóźniają jej fazę, więc rozchodzi się wolniej: v=c/n. Częstotliwość się nie zmienia, więc skraca się długość fali λ=λ0/n. Na granicy czoła fal po obu stronach muszą się łączyć. Fragment czoła, który wszedł pierwszy, zwalnia, a reszta jeszcze biegnie szybko, więc czoło obraca się w stronę normalnej.</p></details>'+
 '<details><summary>Prawo Snella</summary><p>Z ciągłości fazy na granicy: n1·sinθ1=n2·sinθ2. Woda (1,333), szkło (1,52) i diament (2,42) odchylają wiązkę coraz silniej. Diament załamuje najmocniej, bo jego elektrony opóźniają fazę najbardziej.</p></details>'+
 '<details><summary>Całkowite odbicie</summary><p>Przy przejściu z gęstszego do rzadszego ośrodka sinθ2 mogłoby przekroczyć 1. Wtedy fala w drugim ośrodku zanika wykładniczo (fala zanikająca), a cała energia wraca do ośrodka gęstszego. Kąt graniczny diamentu to ok. 24,4°, więc wiązka często zostaje w środku i stąd blask szlifowanego diamentu.</p></details>',
 prism:'<details open><summary>Dlaczego światło się rozszczepia</summary><ul><li>Elektrony w materiale mają własne częstotliwości rezonansowe (w szkle i diamencie w ultrafiolecie). Fala wymusza ich drgania.</li><li>Im bliżej rezonansu leży częstotliwość fali, tym większe opóźnienie fazy. Niebieskie światło (wyższa częstotliwość) jest bliżej rezonansu niż czerwone, więc ma większe n i jest wolniejsze.</li><li>Prawo Snella n1·sinθ1=n2·sinθ2 odchyla silniej fale o większym n. Na dwóch ściankach pryzmatu różnice się sumują.</li><li>W próżni wszystkie barwy mają prędkość c i nie rozdzielają się.</li></ul><p>Model Lorentza: n²−1=Σ fj/(ωj²−ω²). Przybliżenie Cauchy’ego: n≈A+B/λ².</p></details>'+
-'<details><summary>Uwaga o skali</summary><p>Prawdziwa różnica n między czerwienią a błękitem to około 0,006 (woda), 0,011 (szkło) i 0,04 (diament). W symulacji o rozdzielczości 360×240 byłaby niewidoczna, więc suwak „Wzmocnienie dyspersji” ją powiększa. Kolorowe linie nakładki to prognoza optyki geometrycznej dla tych samych n. Diament przy kącie łamiącym 60° nie przepuszcza wiązki (całkowite odbicie), dlatego domyślnie ma 40°.</p></details>'
+'<details><summary>Uwaga o skali</summary><p>Prawdziwa różnica n między czerwienią a błękitem to około 0,006 (woda), 0,011 (szkło) i 0,04 (diament). W symulacji o rozdzielczości 360×240 byłaby niewidoczna, więc suwak „Wzmocnienie dyspersji” ją powiększa. Kolorowe linie nakładki to prognoza optyki geometrycznej dla tych samych n. Diament ma kąt graniczny 24,4°, więc przy dużym kącie łamiącym wiązka ulega całkowitemu odbiciu na drugiej ściance i nie wychodzi. Dlatego dla diamentu domyślnie ustawiony jest kąt łamiący 30° i kierunek wiązki −20°.</p></details>'
 };
 function refreshAll(){drawOverlay();updateInfo();drawPlot();$('expl').innerHTML=EXPL[st.scene];}
 syncUI();rebuild();
